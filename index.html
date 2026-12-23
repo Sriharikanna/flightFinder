@@ -22,8 +22,8 @@ a{display:block;text-decoration:none;white-space:nowrap;text-align:center}a:hove
 <label>Family budget · CAD<input type="number" id="target_total_cad" min="1" required></label>
 <label>Max layover · minutes<input type="number" id="max_layover_minutes" min="1" required></label>
 <label>Max journey · minutes<input type="number" id="max_trip_minutes" min="1" required></label>
-<label><input type="checkbox" id="require_checked_bag_each"> Checked bag for each traveller</label></div>
-<p>These filters apply only to the Python scanner. Save the trip as trip.json in the project folder.</p></details>
+<label><input type="checkbox" id="require_checked_bag_each"> Require checked bags for alerts (disables alerts when unknown)</label></div>
+<p>Live scanning uses a free SerpApi key. Bag fees need manual verification. Filters apply only to Python scans. Save the trip as trip.json in the project folder.</p></details>
 <div class="actions"><button type="submit">Build searches</button><button type="button" id="save">Save trip file</button></div>
 <div id="error" role="alert"></div></form>
 <h2 id="summary"></h2><section><table id="results"></table></section>

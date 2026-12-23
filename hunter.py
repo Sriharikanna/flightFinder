@@ -1,3 +1,5 @@
+import free
+import re
 """One-way family fare watcher. No purchases or passenger identities."""
 import argparse, json, os, sqlite3, time
 from datetime import date, datetime, timedelta, timezone
@@ -6,20 +8,27 @@ from html import escape
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
-from zoneinfo import ZoneInfo
+
 from collections import Counter
 
 ROOT = Path(__file__).resolve().parent
 UTC = timezone.utc
 
 def routes(c):
+    for field in ('origins','destinations'):
+        codes=c[field]
+        if not 1<=len(codes)<=6 or any(not re.fullmatch('[A-Z]{3}',x) for x in codes):
+            raise ValueError('Use 1 to 6 three-letter airport codes')
+    ages=c['child_ages']
+    if any(type(x)!=int or not 0<=x<=17 for x in ages) or c['adults']+len(ages)>8 or sum(x<2 for x in ages)>c['adults']:
+        raise ValueError('Invalid passenger mix')
     day, end = map(date.fromisoformat, [c['start'], c['end']])
     if not 0 <= (end-day).days <= 60 or c['adults'] < 1:
         raise ValueError('Use a 1–61 day window and at least one adult')
     while day <= end:
         for a in c['origins']:
             for b in c['destinations']:
-                yield a,b,day
+                if a!=b: yield a,b,day
         day += timedelta(days=1)
 
 def link(r,c):
@@ -34,64 +43,17 @@ def request_json(url,body,headers):
     with urlopen(req, timeout=50) as response:
         return json.load(response)
 
-def search(r,c,token):
-    a,b,d = r
-    body = dict(slices=[dict(origin=a,destination=b,departure_date=d.isoformat())],
-                passengers=[{'type':'adult'} for _ in range(c['adults'])]+
-                           [{'age':n} for n in c['child_ages']],cabin_class='economy')
-    return request_json('https://api.duffel.com/air/offer_requests?return_offers=true',
-        {'data':body},{'Authorization':'Bearer '+token,'Duffel-Version':'v2',
-                       'Accept':'application/json'})['data']['offers']
-
-def instant(seg,dep):
-    dt=datetime.fromisoformat(seg['departing_at' if dep else 'arriving_at'])
-    if dt.tzinfo is None:
-        dt=dt.replace(tzinfo=ZoneInfo(seg['origin' if dep else 'destination']['time_zone']))
-    return dt.astimezone(UTC)
-
-def evaluate(o,c,r):
-    if o['total_currency']!='CAD': return 'non-CAD'
-    if datetime.fromisoformat(o['expires_at'].replace('Z','+00:00'))<=datetime.now(UTC):
-        return 'expired'
-    if len(o['slices'])!=1: return 'multiple slices'
-    legs=o['slices'][0]['segments']
-    if (legs[0]['origin']['iata_code'],legs[-1]['destination']['iata_code'],
-        date.fromisoformat(legs[0]['departing_at'][:10]))!=r: return 'wrong route'
-    count=c['adults']+len(c['child_ages'])
-    pax={p['id'] for p in o['passengers']}
-    if len(pax)!=count: return 'passenger mismatch'
-    mins=(instant(legs[-1],False)-instant(legs[0],True)).total_seconds()/60
-    if not 0<mins<=c['max_trip_minutes']: return 'duration'
-    waits=[]
-    for x,y in zip(legs,legs[1:]):
-        if x['destination']['iata_code']!=y['origin']['iata_code']:return 'airport change'
-        wait=(instant(y,True)-instant(x,False)).total_seconds()/60
-        if not 0<wait<=c['max_layover_minutes']:return 'layover'
-        waits.append(int(wait))
-    for seg in legs:
-        if seg.get('stops'):return 'technical stop needs review'
-        bags={p['passenger_id'] for p in seg.get('passengers',[]) if any(
-            bag['type']=='checked' and bag['quantity']>=1 for bag in p.get('baggages',[]))}
-        if c['require_checked_bag_each'] and not pax<=bags:return 'checked bag missing or unknown'
-    price=Decimal(o['total_amount'])
-    if not price.is_finite() or price<=0:return 'invalid price'
-    path=' - '.join([r[0]]+[s['destination']['iata_code'] for s in legs])
-    flights=' / '.join(s['marketing_carrier']['iata_code']+s['marketing_carrier_flight_number'] for s in legs)
-    return price,f"{r[2]} {path} | {flights} | {int(mins)//60}h {int(mins)%60}m | waits (min): {waits}"
-
 def demo(r,c):
     a,b,d=r
-    people=[{'id':str(i)} for i in range(c['adults']+len(c['child_ages']))]
-    def segment(x,y,h,k):
-        def stamp(hour):return (datetime.combine(d,datetime.min.time(),UTC)+timedelta(hours=hour)).isoformat()
-        return dict(origin={'iata_code':x},destination={'iata_code':y},departing_at=stamp(h),
-            arriving_at=stamp(k),marketing_carrier={'iata_code':'XX'},marketing_carrier_flight_number=str(h),
-            passengers=[dict(passenger_id=p['id'],baggages=[dict(type='checked',quantity=1)]) for p in people])
     def offer(wait,price):
-        return dict(total_currency='CAD',total_amount=str(price),passengers=people,
-            expires_at='2099-01-01T00:00:00Z',slices=[dict(segments=[
-            segment(a,'HUB',1,7),segment('HUB',b,7+wait,22+wait)])])
-    return [offer(2,1800+sum(map(ord,a+b))%200+d.day),offer(8,999)]
+        def airport(code):
+            return {'id':code,'time':str(d)+' 07:00'}
+        leg=dict(departure_airport=airport(a),arrival_airport=airport(b),duration=1200+wait,
+                 stops=1,layovers=[dict(duration=wait,id='HUB')],flights=[
+                     dict(departure_airport=airport(a),arrival_airport=airport('HUB'),flight_number='XX1'),
+                     dict(departure_airport=airport('HUB'),arrival_airport=airport(b),flight_number='XX2')])
+        return dict(legs=[leg],booking_options=[dict(price=price,agent='Example')])
+    return [offer(120,1800+sum(map(ord,a+b))%200+d.day),offer(480,999)]
 
 def send(msg):
     answer=request_json('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/sendMessage',
@@ -99,9 +61,8 @@ def send(msg):
     if not answer['ok']: raise RuntimeError('Alert failed')
 
 def scan(c,mode,notify=False):
-    token=os.getenv('DUFFEL_ACCESS_TOKEN','')
-    if mode in ('test','live') and not token.startswith('duffel_'+mode+'_'):
-        raise SystemExit('Set DUFFEL_ACCESS_TOKEN to a matching '+mode+' token locally.')
+    if mode not in ('links','demo','live'):
+        raise ValueError('Invalid mode')
     if notify and (mode!='live' or not all(os.getenv(x) for x in ('TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID'))):
         raise SystemExit('Alerts require live mode and both Telegram settings.')
     db=sqlite3.connect(ROOT/(mode+'.sqlite'))
@@ -109,22 +70,31 @@ def scan(c,mode,notify=False):
     db.execute('CREATE TABLE IF NOT EXISTS sent(route TEXT PRIMARY KEY,price INTEGER)')
     rows=[]; reasons=Counter(); failures=0
     now=datetime.now(UTC).isoformat()
-    for r in routes(c):
+    trips=list(routes(c))
+    local_today=date.today()
+    if mode=='live':
+        trips=[r for r in trips if r[2]>=local_today]
+        if not trips: raise free.StopScan('No upcoming departures.')
+        client=free.FreeSearch(os.getenv('SERPAPI_KEY',''),db,trips)
+    for r in trips:
         key=str(r[2])+' '+r[0]+'-'+r[1]
         valid=[]; status='No qualifying offer'
         if mode=='links':status='Open manual search'
-        elif mode!='demo' and r[2]<datetime.now(UTC).date()-timedelta(days=1):
-            status='Past departure'
         else:
             try:
-                offers=demo(r,c) if mode=='demo' else search(r,c,token)
+                offers=demo(r,c) if mode=='demo' else client.search(r,c)
                 for o in offers:
-                    try: result=evaluate(o,c,r)
-                    except (KeyError,ValueError,TypeError,IndexError,ArithmeticError):
+                    try: result=free.evaluate(o,c,r)
+                    except (KeyError,ValueError,TypeError,IndexError,ArithmeticError,AttributeError):
                         reasons['incomplete offer']+=1
                         continue
                     if isinstance(result,str):reasons[result]+=1
                     else:valid.append(result)
+            except free.StopScan as err:
+                print('Scan stopped:',err)
+                rows.append((Decimal('Infinity'),key,'Scan stopped. Remaining routes not checked.',link(r,c)))
+                failures+=1
+                break
             except Exception as err:
                 failures+=1
                 status='Search failed: '+type(err).__name__+' '+str(getattr(err,'code',''))
@@ -138,25 +108,28 @@ def scan(c,mode,notify=False):
             status=f'CAD {price:.2f} | '+description
             db.execute('INSERT INTO history VALUES(?,?,?,?)',(now,key,cents,description))
             db.commit()
-            if notify and price<=Decimal(str(c['target_total_cad'])):
-                prev=db.execute('SELECT price FROM sent WHERE route=?',(key,)).fetchone()
+            if notify and not c.get('require_checked_bag_each',True) and price<=Decimal(str(c['target_total_cad'])):
+                alert_key=json.dumps([key,c['adults'],c['child_ages']])
+                prev=db.execute('SELECT price FROM sent WHERE route=?',(alert_key,)).fetchone()
                 if not prev or cents<prev[0]:
-                    try:send('Duffel family quote: '+status+'\nCompare on Skyscanner: '+link(r,c))
+                    try:send('Skyscanner via SerpApi, family estimate: '+status+'\nCompare on Skyscanner: '+link(r,c))
                     except Exception:
                         failures+=1
                         print('Notification failed; check Telegram settings.')
                     else:
-                        db.execute('INSERT OR REPLACE INTO sent VALUES(?,?)',(key,cents))
+                        db.execute('INSERT OR REPLACE INTO sent VALUES(?,?)',(alert_key,cents))
                         db.commit()
         rows.append((price if price else Decimal('Infinity'),key,status,link(r,c)))
     db.close()
-    label={'demo':'DEMO • invented prices','test':'TEST • simulated inventory',
-           'links':'Manual searches • no quotes','live':'Duffel • family totals in CAD'}[mode]
+    label={'demo':'DEMO • invented prices',
+           'links':'Manual searches • no quotes','live':'Skyscanner via SerpApi • family totals in CAD'}[mode]
+    if c.get('require_checked_bag_each', True) and mode=='live':
+        label+=' • Review only: bag requirement prevents alerts'
     page=f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
     <title>Flight Hunter</title><style>body{{font:16px system-ui;margin:5% auto;max-width:1050px;padding:12px;color:#17334a}}
     td,th{{padding:12px;text-align:left;border-bottom:1px solid #ccd;}}a{{color:#006b63}}table{{width:100%}}</style>
     <h1>Flight Hunter</h1><h2>{label}</h2><p>{now} · {len(rows)} searches · {failures} errors</p>
-    <p>Best eligible result per route and day. Skyscanner links start separate searches. Verify baggage, transfers and current prices before booking.</p>
+    <p>Lowest candidate per route and date. Baggage unverified. Skyscanner links start separate searches. Verify baggage, transfers and current prices before booking.</p>
     <table><tr><th>Departure</th><th>Result</th><th>Compare</th></tr>"""
     for _,key,status,url in sorted(rows):
         page+=f'<tr><td>{escape(key)}</td><td>{escape(status)}</td><td><a href="{escape(url)}">Skyscanner</a></td></tr>'
@@ -168,9 +141,11 @@ def scan(c,mode,notify=False):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('mode',choices=['links','demo','test','live'],nargs='?',default='links')
+    p.add_argument('mode',choices=['links','demo','live',],nargs='?',default='links')
     p.add_argument('--notify',action='store_true')
     args=p.parse_args()
-    if not (ROOT/'trip.json').exists() and args.mode in ('test','live'):
+    if not (ROOT/'trip.json').exists() and args.mode in ('live',):
         raise SystemExit('Save a trip.json in this directory first.')
-    raise SystemExit(int(bool(scan(json.loads((ROOT/('trip.json' if (ROOT/'trip.json').exists() else 'trip.example.json')).read_text()),args.mode,args.notify))))
+    try: raise SystemExit(int(bool(scan(json.loads((ROOT/('trip.json' if (ROOT/'trip.json').exists() else 'trip.example.json')).read_text()),args.mode,args.notify))))
+
+    except free.StopScan as err: raise SystemExit(str(err))
