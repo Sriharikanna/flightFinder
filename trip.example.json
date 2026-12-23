@@ -1,0 +1,1 @@
+{"origins":["BOS","JFK"],"destinations":["LAX","SFO"],"start":"2090-01-01","end":"2090-01-07","adults":1,"child_ages":[8],"target_total_cad":2000,"max_layover_minutes":360,"max_trip_minutes":1800,"require_checked_bag_each":true}

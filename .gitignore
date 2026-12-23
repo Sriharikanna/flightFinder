@@ -8,3 +8,4 @@ __pycache__/
 
 trip.json
 *.sqlite-*
+!index.html

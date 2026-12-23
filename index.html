@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Finder</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f6f8;color:#142e40;font:16px/1.5 system-ui;margin:auto;max-width:1060px;padding:4vw}
+h1{letter-spacing:-2px;font-size:42px;margin:0}h2{font-size:21px;margin:24px 0 10px}form,section{background:white;border:1px solid #d9e2e6;border-radius:16px;padding:22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}label{font-size:14px;font-weight:600}
+button,input,.file,a{font:inherit;padding:10px;border-radius:8px;border:1px solid #bdd0d6;background:white;color:#124a56}
+input:not([type=checkbox]){width:100%;display:block;margin-top:5px}button,.file,a{cursor:pointer;font-weight:600}button[type=submit]{background:#006858;color:white;border-color:#006858}
+a{display:block;text-decoration:none;white-space:nowrap;text-align:center}a:hover,button:hover,.file:hover{box-shadow:0 0 0 2px #22a18b}a:visited{background:#e0efeb}
+.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:16px}p{color:#466372}section{overflow:auto;padding:12px}table{width:100%;border-spacing:8px}th{text-align:left;white-space:nowrap}#error{color:#ae352b}summary{cursor:pointer;margin:14px 0}header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+</style>
+<header><h1>Flight Finder</h1><button id="load">Open trip file</button><input id="file" type="file" accept=".json" hidden></header>
+<p>One-way economy · CAD · Compare dates on Skyscanner</p>
+<form id="trip">
+<div class="grid">
+<label>From · airport codes<input id="origins" required></label><label>To · airport codes<input id="destinations" required></label>
+<label>First departure<input id="start" type="date" required></label><label>Last departure<input id="end" type="date" required></label>
+<label>Adults<input id="adults" type="number" min="1" max="8" required></label><label>Child ages · comma separated<input id="child_ages" placeholder="Optional"></label>
+</div>
+<details><summary>Automatic scan settings</summary><div class="grid">
+<label>Family budget · CAD<input type="number" id="target_total_cad" min="1" required></label>
+<label>Max layover · minutes<input type="number" id="max_layover_minutes" min="1" required></label>
+<label>Max journey · minutes<input type="number" id="max_trip_minutes" min="1" required></label>
+<label><input type="checkbox" id="require_checked_bag_each"> Checked bag for each traveller</label></div>
+<p>These filters apply only to the Python scanner. Save the trip as trip.json in the project folder.</p></details>
+<div class="actions"><button type="submit">Build searches</button><button type="button" id="save">Save trip file</button></div>
+<div id="error" role="alert"></div></form>
+<h2 id="summary"></h2><section><table id="results"></table></section>
+<p>Links open individual searches. Check the travellers, dates, baggage and ticket conditions on the results page. No automatic bookings.</p>
+<script>
+const el=id=>document.getElementById(id), day=86400000, iso=t=>new Date(t).toISOString().slice(0,10)
+const initial={origins:['BOS','JFK'],destinations:['LAX','SFO'],start:iso(Date.now()+30*day),end:iso(Date.now()+36*day),adults:1,child_ages:[],target_total_cad:2000,max_layover_minutes:360,max_trip_minutes:1800,require_checked_bag_each:true}
+function fill(c){
+ for(const k of Object.keys(initial)){
+ const field=el(k)
+ if(field.type==='checkbox') field.checked=c[k]
+ else field.value=Array.isArray(c[k])?c[k].join(', '):c[k]??''
+ }
+ render()
+}
+function config(){
+ const c={}
+ for(const k of Object.keys(initial)){
+ const f=el(k)
+ c[k]=f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value.trim()
+ }
+ for(const k of ['origins','destinations']){
+ c[k]=[...new Set(c[k].toUpperCase().split(/[, ]+/))]
+ if(c[k].length>6||c[k].some(v=>!/^[A-Z]{3}$/.test(v)))throw Error('Use up to six three-letter airport codes per side.')
+ }
+ c.child_ages=c.child_ages?c.child_ages.split(/[, ]+/).map(Number):[]
+ if(c.child_ages.some(n=>!Number.isInteger(n)||n<0||n>17)||c.child_ages.length+c.adults>8)throw Error('Check ages and limit the group to eight travellers.')
+ const span=(Date.parse(c.end)-Date.parse(c.start))/day
+ if(!(span>=0&&span<=60))throw Error('Select between 1 and 61 consecutive days.')
+ return c
+}
+function render(save=false){
+ el('error').textContent='';el('results').replaceChildren();el('summary').textContent=''
+ try{
+ if(!el('trip').checkValidity())throw Error('Check required fields.')
+ const c=config(), table=el('results'), head=table.insertRow()
+ const pairs=c.origins.flatMap(a=>c.destinations.filter(b=>b!==a).map(b=>[a,b]))
+ if(!pairs.length)throw Error('Choose different airports.')
+ for(const title of ['Departure',...pairs.map(([a,b])=>a+' → '+b)])head.appendChild(document.createElement('th')).textContent=title
+ let count=0
+ for(let t=Date.parse(c.start);t<=Date.parse(c.end);t+=day){
+ const row=table.insertRow();row.appendChild(document.createElement('th')).textContent=iso(t)
+ for(const [a,b] of pairs){
+ const l=document.createElement('a')
+ l.href='https://www.skyscanner.ca/transport/flights/'+a.toLowerCase()+'/'+b.toLowerCase()+'/'+iso(t).slice(2).replaceAll('-','')+'/?'+new URLSearchParams({adultsv2:c.adults,childrenv2:c.child_ages.join(','),currency:'CAD',cabinclass:'economy',rtn:0})
+ l.textContent='Check fare';l.target='_blank';l.rel='noreferrer';row.insertCell().append(l);count++
+ }}
+ el('summary').textContent=count+' searches · '+(c.adults+c.child_ages.length)+' traveller(s)'
+ if(save){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(c,null,2)],{type:'application/json'}));a.download='trip.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+ }catch(e){el('error').textContent=e.message}
+}
+el('trip').onsubmit=e=>{e.preventDefault();render()}
+el('trip').oninput=()=>{el('results').replaceChildren();el('summary').textContent='Build searches to apply changes'}
+el('save').onclick=()=>render(true)
+el('load').onclick=()=>el('file').click()
+el('file').onchange=async e=>{try{fill(JSON.parse(await e.target.files[0].text()))}catch{el('error').textContent='Unable to read trip file.'}}
+fill(initial)
+</script></html>
